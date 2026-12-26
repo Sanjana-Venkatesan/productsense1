@@ -118,6 +118,7 @@ button,.stage .main{border-radius:6px}
 <details id="settings"><summary>AI settings</summary>
 <p><select id="provider" aria-label="Model provider"><option value="groq">Groq: gpt-oss-20b (needs a free API key)</option><option value="ollama">Ollama on this computer</option></select></p>
 <input id="key" type="password" placeholder="Groq API key (overrides the default)" aria-label="Groq API key">
+<input id="code" placeholder="Class code (if your host set one)" aria-label="Class code">
 <input id="model" aria-label="Model name" value="openai/gpt-oss-20b">
 <p>Without a working model, the page uses built-in questions. A key typed here stays in this tab and is never saved. Don’t write it into this file if you share it.</p>
 </details></nav>
@@ -169,8 +170,16 @@ button,.stage .main{border-radius:6px}
 </div>
 <script src="config.js"></script>
 <script>
-const DEFAULT_API_KEY=window.GROQ_KEY||"YOUR_API_KEY"; // the key lives in config.js, which is not pushed to Git
+let DEFAULT_API_KEY=window.GROQ_KEY||"YOUR_API_KEY"; // the key lives in config.js, which is not pushed to Git
 const $=id=>document.getElementById(id);
+// On Vercel the key stays on the server and requests go through /api.
+let proxy=false;
+const useProxy=()=>proxy&&!$("key").value.trim();
+const groqUrl=(path,route)=>useProxy()?"/api/"+route:"https://api.groq.com/openai/v1/"+path;
+const groqAuth=key=>useProxy()?{"x-class-code":$("code").value.trim()}:{Authorization:"Bearer "+key};
+if(location.protocol.startsWith("http"))fetch("/api/status").then(r=>r.json()).then(d=>{
+  if(d.ai){proxy=true;DEFAULT_API_KEY="server"}
+}).catch(()=>{});
 const bank=[
 ["Design a product","Design a fridge app that helps families waste less food.","Families of 3–5 in Indian cities","Phone only, no smart fridge","Think about who cooks and who shops"],
 ["Improve a product","How would you improve Google Maps for two-wheeler riders?","Riders mount or pocket the phone","Goal is safer, faster trips","List problems before, during and after the ride"],
@@ -246,9 +255,9 @@ async function ai(){
   const who=pick(["students","new parents","retirees","shop owners","delivery workers","night-shift workers","tourists","people with low vision","small-town residents","freelancers","teenagers","caregivers","commuters","first-time job seekers"]);
   const when=pick(["on a very tight budget","with patchy internet","in a hurry","doing it for the first time","in a group","with their hands busy","late at night","during monsoon season","without typing","while away from home"]);
   const prompt=`Write one fresh product sense interview question. Type: ${t}. Theme: ${theme}. Inspiration: ${who}, ${when}. Only product sense, no estimation, metrics-debugging or strategy. The question must be one plain sentence of at most 18 words, with no background story. Each assumption and hint must be at most 8 words. It must differ in product and problem from all of these: ${asked.slice(-25).join(" | ")||"none yet"}. Reply as JSON only: {"question":string,"assumptions":[3 strings],"hints":[4 strings]}`;
-  const res=await fetch(local?"http://localhost:11434/v1/chat/completions":"https://api.groq.com/openai/v1/chat/completions",{
+  const res=await fetch(local?"http://localhost:11434/v1/chat/completions":groqUrl("chat/completions","chat"),{
     method:"POST",signal:AbortSignal.timeout(local?60000:8000),
-    headers:{"Content-Type":"application/json",...(local?{}:{Authorization:"Bearer "+key})},
+    headers:{"Content-Type":"application/json",...(local?{}:{...groqAuth(key)})},
     body:JSON.stringify({model:$("model").value.trim(),temperature:1,...(!local&&$("model").value.includes("gpt-oss")?{reasoning_effort:"low"}:{}),messages:[{role:"user",content:prompt}]})
   });
   if(!res.ok)throw Error("Model request failed ("+res.status+")");
@@ -276,7 +285,7 @@ async function startRec(){
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:true});
     if(id!==recId){stream.getTracks().forEach(t=>t.stop());return}
-    const r=new MediaRecorder(stream);r.parts=[];
+    const r=new MediaRecorder(stream,{audioBitsPerSecond:32000});r.parts=[];
     r.ondataavailable=e=>r.parts.push(e.data);
     r.start();if(!timer)r.pause();
     recorder=r;showMic();
@@ -297,7 +306,7 @@ async function transcribe(clip){
     const form=new FormData();
     form.append("file",clip,clip.type.includes("mp4")?"answer.mp4":"answer.webm");
     form.append("model","whisper-large-v3-turbo");form.append("language","en");
-    const res=await fetch("https://api.groq.com/openai/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+key},body:form,signal:AbortSignal.timeout(60000)});
+    const res=await fetch(groqUrl("audio/transcriptions","transcribe"),{method:"POST",headers:{...groqAuth(key)},body:form,signal:AbortSignal.timeout(60000)});
     if(!res.ok)throw Error("Transcription failed ("+res.status+")");
     return (await res.json()).text.trim();
   }catch(e){console.warn(e);return ""}
@@ -314,9 +323,9 @@ async function evaluate(){
   let text;
   try{
     if(!local&&!key)throw Error("No API key");
-    const res=await fetch(local?"http://localhost:11434/v1/chat/completions":"https://api.groq.com/openai/v1/chat/completions",{
+    const res=await fetch(local?"http://localhost:11434/v1/chat/completions":groqUrl("chat/completions","chat"),{
       method:"POST",signal:AbortSignal.timeout(local?90000:30000),
-      headers:{"Content-Type":"application/json",...(local?{}:{Authorization:"Bearer "+key})},
+      headers:{"Content-Type":"application/json",...(local?{}:{...groqAuth(key)})},
       body:JSON.stringify({model:$("model").value.trim(),temperature:0.3,messages:[{role:"system",content:system},{role:"user",content:notes+"\n\nQuestion: "+$("q").textContent+"\n\nAnswer: "+answer}]})
     });
     if(!res.ok)throw Error("Request failed ("+res.status+")");
@@ -434,9 +443,9 @@ async function aiProblem(topic,audience){
   if(!local&&!key)return null;
   const theme=topic||pick(["campus life","commuting","food","health","money","friendship","safety","waste","local shops","studying"]);
   const prompt=`Write one problem statement for students to solve with a prototype built in one day. Theme: ${theme}. Audience: ${audience||"choose a specific one"}. It must be real, narrow and observable. Do not suggest a solution. title: at most 6 words. who: a specific group. problem and why: one plain sentence each, at most 20 words. Differ from these: ${shown.slice(-10).join(" | ")||"none"}. Reply as JSON only: {"title":string,"who":string,"problem":string,"why":string}`;
-  const res=await fetch(local?"http://localhost:11434/v1/chat/completions":"https://api.groq.com/openai/v1/chat/completions",{
+  const res=await fetch(local?"http://localhost:11434/v1/chat/completions":groqUrl("chat/completions","chat"),{
     method:"POST",signal:AbortSignal.timeout(local?60000:10000),
-    headers:{"Content-Type":"application/json",...(local?{}:{Authorization:"Bearer "+key})},
+    headers:{"Content-Type":"application/json",...(local?{}:{...groqAuth(key)})},
     body:JSON.stringify({model:$("model").value.trim(),temperature:1,messages:[{role:"user",content:prompt}]})
   });
   if(!res.ok)throw Error("Model request failed ("+res.status+")");
@@ -488,6 +497,7 @@ function theme(t){
 $("theme").onclick=()=>theme(document.documentElement.dataset.theme==="dark"?"light":"dark");
 theme(load("look")||"dark");
 
+$("code").value=load("code");$("code").oninput=()=>save("code",$("code").value);
 $("about").value=load("about");$("about").oninput=()=>save("about",$("about").value);
 
 list("hints",hints);go("idle");
